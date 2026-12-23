@@ -12,6 +12,7 @@
   };
 </script>
 <script type="text/javascript" src="https://oapi.map.naver.com/openapi/v3/maps.js?ncpKeyId=1wwmw1ibzz"></script>
+<script type="text/javascript" src="https://dapi.kakao.com/v2/maps/sdk.js?appkey=7c2a1712086bf261e28a929bf5ac6a1f&libraries=services&autoload=false"></script>
 <style>
 :root {
   --bg: #F5F6F8;
@@ -401,6 +402,10 @@ button:active { transform: scale(.98); }
 }
 .search-res-btn:last-child { border-bottom: 0; }
 .search-res-btn:hover { background: #F0FDF4; }
+.res-badge { display: inline-block; padding: 1px 6px; border-radius: 6px; font-size: 10px; font-weight: 700; background: #F3F4F6; color: #4B5563; margin-left: 4px; vertical-align: middle; }
+.res-badge-src-kakao { background: #FEE500; color: #3C1E1E; }
+.res-badge-src-other { background: #E5E7EB; color: #4B5563; }
+.search-res-note { padding: 6px 10px; font-size: 11px; color: #B45309; background: #FFFBEB; border-bottom: 1px solid #FDE68A; }
 .empty { text-align: center; padding: 26px 10px; color: var(--muted); font-size: 13px; }
 .inline-row { display: flex; gap: 7px; }
 </style>
@@ -1137,7 +1142,82 @@ button:active { transform: scale(.98); }
     document.getElementById('stopModal').classList.remove('hidden');
   }
 
-  // Place search (Photon CORS-friendly API + Nominatim fallback)
+  // ===== 카카오 Maps JS SDK (autoload=false) — 필요할 때 안전하게 준비 =====
+  let kakaoReadyPromise = null;
+  function ensureKakao() {
+    if (kakaoReadyPromise) return kakaoReadyPromise;
+    kakaoReadyPromise = new Promise(resolve => {
+      if (typeof kakao === 'undefined' || !kakao.maps || typeof kakao.maps.load !== 'function') { resolve(false); return; }
+      let done = false;
+      const finish = ok => {
+        if (done) return; done = true;
+        resolve(!!(ok && window.kakao && kakao.maps && kakao.maps.services));
+      };
+      const timer = setTimeout(() => finish(false), 6000);
+      try {
+        kakao.maps.load(() => { clearTimeout(timer); finish(true); });
+      } catch (e) { clearTimeout(timer); finish(false); }
+    }).then(ok => { if (!ok) kakaoReadyPromise = null; return ok; });
+    return kakaoReadyPromise;
+  }
+  function withTimeout(promise, ms) {
+    return Promise.race([promise, new Promise(r => setTimeout(() => r(null), ms))]);
+  }
+  // 카카오 1순위: Places 키워드 검색 (장소명으로 정확히 찾음)
+  function kakaoKeywordSearch(q) {
+    const p = new Promise(resolve => {
+      try {
+        const places = new kakao.maps.services.Places();
+        places.keywordSearch(q, (data, status) => {
+          if (status === kakao.maps.services.Status.OK && data && data.length) {
+            resolve(data.map(p => ({
+              name: p.place_name,
+              addr: p.road_address_name || p.address_name || '',
+              category: p.category_group_name || '',
+              lat: Number(p.y),
+              lng: Number(p.x),
+              source: '카카오'
+            })));
+          } else {
+            if (status === kakao.maps.services.Status.ERROR) console.warn('[kakao] keywordSearch ERROR:', data);
+            resolve(null);
+          }
+        }, { size: 7 });
+      } catch (e) { console.warn('[kakao] keywordSearch threw:', e); resolve(null); }
+    });
+    return withTimeout(p, 7000);
+  }
+  // 카카오 보조: 주소(도로명/지번)로 검색
+  function kakaoAddressSearch(q) {
+    const p = new Promise(resolve => {
+      try {
+        const geocoder = new kakao.maps.services.Geocoder();
+        geocoder.addressSearch(q, (result, status) => {
+          if (status === kakao.maps.services.Status.OK && result && result.length) {
+            resolve(result.map(r => {
+              const road = r.road_address && r.road_address.address_name;
+              const jibun = r.address && r.address.address_name;
+              const bldg = r.road_address && r.road_address.building_name;
+              return {
+                name: r.place_name || bldg || road || r.address_name || q,
+                addr: road || r.road_address_name || r.address_name || jibun || '',
+                category: '주소',
+                lat: Number(r.y),
+                lng: Number(r.x),
+                source: '카카오'
+              };
+            }));
+          } else {
+            if (status === kakao.maps.services.Status.ERROR) console.warn('[kakao] addressSearch ERROR:', result);
+            resolve(null);
+          }
+        });
+      } catch (e) { console.warn('[kakao] addressSearch threw:', e); resolve(null); }
+    });
+    return withTimeout(p, 7000);
+  }
+
+  // Place search: ① 좌표 ② 카카오 keywordSearch ③ 카카오 addressSearch ④ Photon → Nominatim 폴백
   async function searchPlace() {
     const q = document.getElementById('smSearch').value.trim();
     const resBox = document.getElementById('smSearchRes');
@@ -1154,23 +1234,39 @@ button:active { transform: scale(.98); }
     resBox.classList.remove('hidden');
     resBox.innerHTML = '<div style="padding:10px;font-size:12px;color:var(--muted);">검색 중…</div>';
     let items = [];
+    let kakaoFailed = false;
     try {
-      const r1 = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=5`);
-      if (r1.ok) {
-        const d1 = await r1.json();
-        items = (d1.features || []).map(f => {
-          const p = f.properties || {};
-          const [lon, lat] = (f.geometry && f.geometry.coordinates) || [0, 0];
-          const addrParts = [p.country, p.state, p.city, p.district, p.street, p.housenumber].filter(Boolean);
-          return {
-            name: p.name || addrParts[addrParts.length - 1] || q,
-            addr: addrParts.join(' '),
-            lat: Number(lat),
-            lng: Number(lon)
-          };
-        });
+      const kakaoOk = await ensureKakao();
+      if (kakaoOk) {
+        items = (await kakaoKeywordSearch(q)) || [];
+        if (!items.length) items = (await kakaoAddressSearch(q)) || [];
+        if (!items.length) kakaoFailed = true;
+      } else {
+        kakaoFailed = true;
       }
-    } catch {}
+    } catch (e) { console.warn('[kakao] search failed:', e); kakaoFailed = true; items = []; }
+    // 카카오 실패/0건 → 기존 Photon(해외·폴백) → Nominatim
+    if (!items.length) {
+      try {
+        const r1 = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=5`);
+        if (r1.ok) {
+          const d1 = await r1.json();
+          items = (d1.features || []).map(f => {
+            const p = f.properties || {};
+            const [lon, lat] = (f.geometry && f.geometry.coordinates) || [0, 0];
+            const addrParts = [p.country, p.state, p.city, p.district, p.street, p.housenumber].filter(Boolean);
+            return {
+              name: p.name || addrParts[addrParts.length - 1] || q,
+              addr: addrParts.join(' '),
+              lat: Number(lat),
+              lng: Number(lon),
+              category: '',
+              source: 'Photon'
+            };
+          });
+        }
+      } catch {}
+    }
     if (!items.length) {
       try {
         const r2 = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=5&accept-language=ko&q=${encodeURIComponent(q)}`);
@@ -1180,7 +1276,9 @@ button:active { transform: scale(.98); }
             name: (it.display_name || q).split(',')[0],
             addr: it.display_name || '',
             lat: Number(it.lat),
-            lng: Number(it.lon)
+            lng: Number(it.lon),
+            category: '',
+            source: 'Nominatim'
           }));
         }
       } catch {}
@@ -1190,14 +1288,23 @@ button:active { transform: scale(.98); }
       return;
     }
     resBox.innerHTML = '';
+    if (kakaoFailed && items[0].source !== '카카오') {
+      const note = document.createElement('div');
+      note.className = 'search-res-note';
+      note.textContent = '카카오 장소 검색을 쓸 수 없어 대체 검색(해외 지도) 결과를 보여줘요.';
+      resBox.appendChild(note);
+    }
     items.forEach(item => {
       const b = document.createElement('button'); b.className = 'search-res-btn';
-      b.innerHTML = `<b>${esc(item.name)}</b><br><span style="color:var(--muted);">${esc(item.addr)}</span>`;
+      const isKakao = item.source === '카카오';
+      const badges = (item.source ? `<span class="res-badge ${isKakao ? 'res-badge-src-kakao' : 'res-badge-src-other'}">${esc(item.source)}</span>` : '')
+        + (item.category ? `<span class="res-badge">${esc(item.category)}</span>` : '');
+      b.innerHTML = `<b>${esc(item.name)}</b>${badges}<br><span style="color:var(--muted);">${esc(item.addr)}</span>`;
       b.onclick = () => {
-        document.getElementById('smName').value = document.getElementById('smName').value.trim() || item.name;
+        document.getElementById('smName').value = item.name || document.getElementById('smName').value.trim();
         document.getElementById('smAddr').value = item.addr;
-        document.getElementById('smLat').value = item.lat.toFixed(6);
-        document.getElementById('smLng').value = item.lng.toFixed(6);
+        document.getElementById('smLat').value = Number(item.lat).toFixed(6);
+        document.getElementById('smLng').value = Number(item.lng).toFixed(6);
         resBox.classList.add('hidden');
       };
       resBox.appendChild(b);
@@ -1325,6 +1432,8 @@ button:active { transform: scale(.98); }
 
   seedIfEmpty();
   renderOverview();
+  // 카카오 SDK 미리 준비(autoload=false) — 실패해도 페이지 동작에는 영향 없음
+  ensureKakao();
 })();
 </script>
 </body>
