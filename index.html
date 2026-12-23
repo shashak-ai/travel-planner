@@ -4,8 +4,14 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>여행 스케줄표 (실제 지도 · 동선 웹앱)</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<script>
+  // 네이버 지도 인증 실패(예: Web 서비스 URL 미등록) 시 호출되는 전역 핸들러
+  window.navermap_authFailure = function () {
+    window.__naverMapAuthFailed = true;
+    if (typeof window.__showNaverMapAuthFail === 'function') window.__showNaverMapAuthFail();
+  };
+</script>
+<script type="text/javascript" src="https://oapi.map.naver.com/openapi/v3/maps.js?ncpKeyId=1wwmw1ibzz"></script>
 <style>
 :root {
   --bg: #F5F6F8;
@@ -318,6 +324,17 @@ button:active { transform: scale(.98); }
   border-radius: 8px; padding: 5px 10px;
   font-size: 11px; z-index: 500; pointer-events: none;
 }
+.map-auth-fail {
+  position: absolute; inset: 0; z-index: 600;
+  display: flex; align-items: center; justify-content: center;
+  padding: 18px; background: #F3F4F6; text-align: center;
+}
+.map-auth-box {
+  background: #FFF; border: 1px solid var(--line); border-radius: 14px;
+  box-shadow: var(--shadow); padding: 16px 18px; max-width: 360px;
+  font-size: 13px; line-height: 1.65; color: var(--text);
+}
+.map-auth-box code { background: var(--fill); padding: 1px 5px; border-radius: 5px; font-size: 12px; }
 
 /* Numbered Red Pin Marker (Screenshot 3 style) */
 .num-marker {
@@ -694,21 +711,86 @@ button:active { transform: scale(.98); }
   let activeTripId = null, activeDay = '', activeMode = 'plan', showAllDays = false;
   let selectedStopId = null, editingTripId = null, editingStopId = null, modalColor = TRIP_COLORS[0];
 
-  // Leaflet map objects
-  let map = null, routeLayer = null, markerLayer = null;
+  // Naver Maps API v3 objects
+  let map = null, mapMarkers = [], mapPolyline = null, mapInfo = null, mapStops = [];
+
+  function showNaverMapAuthFail() {
+    const pane = document.querySelector('.right-pane');
+    if (!pane) return;
+    let box = document.getElementById('mapAuthFail');
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'mapAuthFail';
+      box.className = 'map-auth-fail';
+      box.innerHTML = '<div class="map-auth-box"><div style="font-size:15px;font-weight:800;margin-bottom:6px;">지도를 불러오지 못했어요</div>네이버 지도 인증에 실패했습니다.<br>네이버 클라우드 콘솔의 <b>Web 서비스 URL</b>에 <code>https://shashak-ai.github.io</code>가 등록되어 있는지 확인해 주세요.</div>';
+      pane.appendChild(box);
+    }
+    box.classList.remove('hidden');
+  }
+  window.__showNaverMapAuthFail = showNaverMapAuthFail;
+  window.navermap_authFailure = function () {
+    window.__naverMapAuthFailed = true;
+    showNaverMapAuthFail();
+  };
+  if (window.__naverMapAuthFailed) showNaverMapAuthFail();
+
   function initMap() {
     if (map) return;
-    map = L.map('map', { zoomControl: true }).setView([34.73, 127.74], 13);
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19,
-      attribution: '&copy; OpenStreetMap contributors'
-    }).addTo(map);
-    routeLayer = L.layerGroup().addTo(map);
-    markerLayer = L.layerGroup().addTo(map);
-    map.on('dblclick', (e) => {
-      if (!activeTripId) return;
-      openStopModal(null, { lat: e.latlng.lat.toFixed(6), lng: e.latlng.lng.toFixed(6) });
+    if (typeof naver === 'undefined' || !naver.maps || window.__naverMapAuthFailed) { showNaverMapAuthFail(); return; }
+    map = new naver.maps.Map('map', {
+      center: new naver.maps.LatLng(34.73, 127.74),
+      zoom: 13,
+      zoomControl: true
     });
+    naver.maps.Event.addListener(map, 'dblclick', function (e) {
+      if (!activeTripId) return;
+      openStopModal(null, { lat: e.coord.lat().toFixed(6), lng: e.coord.lng().toFixed(6) });
+    });
+  }
+
+  function makeNumIcon(num, color) {
+    return {
+      content: `<div class="num-marker" style="background:${color};"><span>${num}</span></div>`,
+      size: new naver.maps.Size(28, 28),
+      anchor: new naver.maps.Point(14, 28)
+    };
+  }
+
+  function clearMapOverlays() {
+    if (mapInfo) { try { mapInfo.close(); } catch {} mapInfo = null; }
+    mapMarkers.forEach(m => { try { m.setMap(null); } catch {} });
+    mapMarkers = [];
+    if (mapPolyline) { try { mapPolyline.setMap(null); } catch {} mapPolyline = null; }
+    mapStops = [];
+  }
+
+  function refreshPinSelection() {
+    mapMarkers.forEach((m, i) => {
+      const s = mapStops[i];
+      if (!s) return;
+      const col = s.id === selectedStopId ? '#111827' : '#EF4444';
+      m.setIcon(makeNumIcon(i + 1, col));
+      m.setZIndex(s.id === selectedStopId ? 1000 : 100);
+    });
+  }
+
+  function openStopInfo(s, idx) {
+    if (!map || !s) return;
+    if (mapInfo) { try { mapInfo.close(); } catch {} mapInfo = null; }
+    const content = `<div style="padding:10px 12px;font-size:12px;line-height:1.45;min-width:150px;max-width:240px;">` +
+      `<b style="font-size:13px;">${idx + 1}. ${esc(s.name)}</b><br>` +
+      `<span style="color:#6B7280;">${esc(s.time || '')} ${esc(s.addr || '')}</span>` +
+      (s.memo ? `<br><span style="color:#374151;">✎ ${esc(s.memo)}</span>` : '') +
+      `</div>`;
+    mapInfo = new naver.maps.InfoWindow({
+      content,
+      position: new naver.maps.LatLng(+s.lat, +s.lng),
+      borderWidth: 1,
+      borderColor: '#E5E7EB',
+      backgroundColor: '#FFFFFF',
+      pixelOffset: new naver.maps.Point(0, -32)
+    });
+    mapInfo.open(map);
   }
 
   function renderOverview() {
@@ -798,7 +880,7 @@ button:active { transform: scale(.98); }
     document.getElementById('viewOverview').classList.add('hidden');
     document.getElementById('viewDetail').classList.remove('hidden');
     initMap();
-    setTimeout(()=>map.invalidateSize(), 100);
+    setTimeout(() => { if (map) naver.maps.Event.trigger(map, 'resize'); renderMap(true); }, 120);
     setMode('plan');
   }
 
@@ -873,7 +955,11 @@ button:active { transform: scale(.98); }
         selectedStopId = s.id;
         renderPlan();
         if (hasCoord && map) {
-          map.flyTo([+s.lat, +s.lng], Math.max(map.getZoom(), 14), { duration: 0.5 });
+          map.panTo(new naver.maps.LatLng(+s.lat, +s.lng));
+          if (map.getZoom() < 14) map.setZoom(14);
+          refreshPinSelection();
+          const mi = mapStops.findIndex(x => x.id === s.id);
+          openStopInfo(s, mi >= 0 ? mi : i);
         }
       };
       wrap.querySelector('[data-act="edit"]').onclick = (ev) => { ev.stopPropagation(); openStopModal(s); };
@@ -889,35 +975,63 @@ button:active { transform: scale(.98); }
   function renderMap(fitBounds) {
     if (!map) return;
     const t = getTrip(); if (!t) return;
-    routeLayer.clearLayers();
-    markerLayer.clearLayers();
+    clearMapOverlays();
     const stops = getStops(t, showAllDays).filter(s=>s.lat!=='' && s.lng!=='' && s.lat!=null && s.lng!=null && Number.isFinite(+s.lat) && Number.isFinite(+s.lng));
-    const latlngs = stops.map(s=>[+s.lat, +s.lng]);
+    mapStops = stops;
+    const latlngs = stops.map(s => new naver.maps.LatLng(+s.lat, +s.lng));
 
     let km = 0;
     for (let i=1; i<stops.length; i++) km += havKm({lat:+stops[i-1].lat,lng:+stops[i-1].lng},{lat:+stops[i].lat,lng:+stops[i].lng});
     document.getElementById('mapDistBadge').textContent = stops.length>=2 ? `${stops.length}곳 · 약 ${km.toFixed(1)} km` : `${stops.length}곳`;
 
     if (latlngs.length >= 2) {
-      L.polyline(latlngs, { color: '#EF4444', weight: 3.5, opacity: 0.9 }).addTo(routeLayer);
+      mapPolyline = new naver.maps.Polyline({
+        map: map,
+        path: latlngs,
+        strokeColor: '#EF4444',
+        strokeWeight: 4,
+        strokeOpacity: 0.9
+      });
     }
+
+    // 같은 좌표(예: 같은 숙소 체크인·체크아웃) 핀이 완전히 겹치지 않도록 약간씩 펼쳐 표시
+    const used = {};
     stops.forEach((s,i)=>{
       const col = s.id===selectedStopId ? '#111827' : '#EF4444';
-      const icon = L.divIcon({
-        className: '',
-        html: `<div class="num-marker" style="background:${col};"><span>${i+1}</span></div>`,
-        iconSize: [28,28],
-        iconAnchor: [14,28],
-        popupAnchor: [0,-28]
+      let lat = +s.lat, lng = +s.lng;
+      const key = lat.toFixed(5) + ',' + lng.toFixed(5);
+      const n = (used[key] = (used[key] || 0) + 1);
+      if (n > 1) {
+        const ang = (n - 1) * (Math.PI * 2 / 6);
+        const r = 0.00045;
+        lat += Math.sin(ang) * r;
+        lng += Math.cos(ang) * r * 1.15;
+      }
+      const marker = new naver.maps.Marker({
+        position: new naver.maps.LatLng(lat, lng),
+        map: map,
+        icon: makeNumIcon(i + 1, col),
+        title: `${i + 1}. ${s.name}`,
+        zIndex: s.id===selectedStopId ? 1000 : 100
       });
-      const m = L.marker([+s.lat, +s.lng], { icon }).addTo(markerLayer);
-      m.bindPopup(`<b>${i+1}. ${esc(s.name)}</b><br><small>${esc(s.time||'')} ${esc(s.addr||'')}</small>`);
-      m.on('click', ()=>{ selectedStopId = s.id; if(activeMode==='plan') renderPlan(); });
+      naver.maps.Event.addListener(marker, 'click', function () {
+        selectedStopId = s.id;
+        if (activeMode === 'plan') renderPlan();
+        refreshPinSelection();
+        openStopInfo(s, i);
+      });
+      mapMarkers.push(marker);
     });
 
     if (fitBounds && latlngs.length) {
-      if (latlngs.length === 1) map.setView(latlngs[0], 14);
-      else map.fitBounds(L.latLngBounds(latlngs), { padding: [46,46], maxZoom: 15 });
+      if (latlngs.length === 1) {
+        map.setCenter(latlngs[0]);
+        map.setZoom(14);
+      } else {
+        const bounds = new naver.maps.LatLngBounds();
+        latlngs.forEach(p => bounds.extend(p));
+        map.fitBounds(bounds, { top: 60, right: 48, bottom: 48, left: 48 });
+      }
     }
   }
 
