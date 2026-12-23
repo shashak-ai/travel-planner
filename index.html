@@ -1065,7 +1065,18 @@ a.tl-mini { text-decoration: none; display: inline-flex; align-items: center; }
       const wEl = document.createElement('div'); wEl.className = 'cal-week';
       const wS=fmtYMD(days[0]), wE=fmtYMD(days[6]);
       const ov = trips.filter(t=>t.start<=wE && t.end>=wS);
-      if (ov.length) wEl.style.minHeight = (38 + Math.min(3,ov.length)*22) + 'px';
+      // 겹치지 않는 일정은 같은 줄에 나란히 배치 (주간 행당 3개 잘림 버그 수정)
+      const lanes = [];
+      const placed = ov.map(t=>{
+        const s = t.start<wS?wS:t.start, e = t.end>wE?wE:t.end;
+        const c1 = Math.round((parseYMD(s)-days[0])/86400000)+1;
+        const c2 = Math.round((parseYMD(e)-days[0])/86400000)+2;
+        let laneIdx = lanes.findIndex(endCol => endCol <= c1);
+        if (laneIdx < 0) { laneIdx = lanes.length; lanes.push(c2); }
+        else { lanes[laneIdx] = c2; }
+        return { t, c1, c2, laneIdx };
+      });
+      if (lanes.length) wEl.style.minHeight = (38 + lanes.length*23) + 'px';
 
       days.forEach((dt,i)=>{
         const ymd = fmtYMD(dt);
@@ -1075,20 +1086,22 @@ a.tl-mini { text-decoration: none; display: inline-flex; align-items: center; }
         b.onclick = () => openTripModal(null, ymd);
         wEl.appendChild(b);
       });
-      if (ov.length) {
+      if (placed.length) {
         const bars = document.createElement('div'); bars.className = 'cal-bars';
-        ov.slice(0,3).forEach(t=>{
-          const s = t.start<wS?wS:t.start, e = t.end>wE?wE:t.end;
-          const c1 = Math.round((parseYMD(s)-days[0])/86400000)+1;
-          const c2 = Math.round((parseYMD(e)-days[0])/86400000)+2;
+        for (let l=0; l<lanes.length; l++) {
           const row = document.createElement('div'); row.className = 'cal-bar-row';
-          const bar = document.createElement('button'); bar.className = 'cal-bar';
-          bar.style.gridColumn = `${c1} / ${c2}`;
-          bar.style.background = t.color || '#03C75A';
-          bar.textContent = t.name;
-          bar.onclick = (ev)=>{ ev.stopPropagation(); openTrip(t.id); };
-          row.appendChild(bar); bars.appendChild(row);
-        });
+          placed.filter(p=>p.laneIdx===l).forEach(({t,c1,c2})=>{
+            const bar = document.createElement('button'); bar.className = 'cal-bar';
+            bar.style.gridColumn = `${c1} / ${c2}`;
+            bar.style.gridRow = '1';
+            bar.style.background = t.color || '#03C75A';
+            bar.textContent = t.name;
+            bar.title = t.name;
+            bar.onclick = (ev)=>{ ev.stopPropagation(); openTrip(t.id); };
+            row.appendChild(bar);
+          });
+          bars.appendChild(row);
+        }
         wEl.appendChild(bars);
       }
       weeks.appendChild(wEl);
