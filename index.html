@@ -503,7 +503,7 @@ a.tl-mini { text-decoration: none; display: inline-flex; align-items: center; }
       <button class="btn btn-outline" id="btnOpenSaved">⭐ 저장 장소</button>
       <button class="btn btn-outline" id="btnExportJson">백업 저장</button>
       <button class="btn btn-outline" id="btnImportJson">불러오기</button>
-      <input type="file" id="importFile" accept=".json" class="hidden">
+      <input type="file" id="importFile" accept=".json,application/json,text/plain" class="hidden">
       <button class="btn btn-green" id="btnNewTrip">+ 새 여행</button>
     </div>
   </div>
@@ -2022,8 +2022,24 @@ a.tl-mini { text-decoration: none; display: inline-flex; align-items: center; }
   document.getElementById('importFile').onchange=(e)=>{
     const f=e.target.files[0]; if(!f) return;
     const rd=new FileReader();
-    rd.onload=()=>{ try{ const d=JSON.parse(rd.result); if(d&&Array.isArray(d.trips)){ writeDB(d); renderOverview(); } }catch{} };
-    rd.readAsText(f); e.target.value='';
+    rd.onload=()=>{
+      try{
+        const raw=String(rd.result||'').replace(/^\uFEFF/,'');
+        const d=JSON.parse(raw);
+        if(!d||!Array.isArray(d.trips)) { toast('올바른 여행 JSON 형식이 아니에요.'); return; }
+        const cur=readDB(); cur.trips=cur.trips||[];
+        let added=0, updated=0;
+        d.trips.forEach(nt=>{
+          if(!nt||!nt.id) return;
+          const idx=cur.trips.findIndex(x=>x.id===nt.id);
+          if(idx>=0){ cur.trips[idx]=nt; updated++; } else { cur.trips.push(nt); added++; }
+        });
+        writeDB(cur); renderOverview();
+        toast(`불러오기 완료! (추가 ${added}건 · 갱신 ${updated}건)`);
+      }catch(err){ toast('JSON 파일을 읽지 못했어요. 파일 내용을 확인해 주세요.'); }
+    };
+    rd.onerror=()=>toast('파일을 여는 중 오류가 났어요.');
+    rd.readAsText(f,'utf-8'); e.target.value='';
   };
 
   seedSavedPlaces();
