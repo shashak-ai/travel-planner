@@ -1462,7 +1462,7 @@ a.tl-mini { text-decoration: none; display: inline-flex; align-items: center; }
       pixelOffset: new naver.maps.Point(0, -18)
     });
     detailSavedInfo.open(map);
-    if (pan) { map.panTo(new naver.maps.LatLng(+p.lat, +p.lng)); if (map.getZoom() < 14) map.setZoom(14); }
+    if (pan) { if (map.getZoom() < 14) map.setZoom(15); map.setCenter(new naver.maps.LatLng(+p.lat, +p.lng)); }
   }
 
   // --- 저장 장소 전용 화면 ---
@@ -1506,7 +1506,7 @@ a.tl-mini { text-decoration: none; display: inline-flex; align-items: center; }
       pixelOffset: new naver.maps.Point(0, -18)
     });
     savedViewInfo.open(savedMap);
-    if (pan) { savedMap.panTo(new naver.maps.LatLng(+p.lat, +p.lng)); if (savedMap.getZoom() < 14) savedMap.setZoom(14); }
+    if (pan) { if (savedMap.getZoom() < 14) savedMap.setZoom(15); savedMap.setCenter(new naver.maps.LatLng(+p.lat, +p.lng)); }
   }
 
   function filterSaved(list, filter, query) {
