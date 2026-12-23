@@ -1234,17 +1234,17 @@ button:active { transform: scale(.98); }
     resBox.classList.remove('hidden');
     resBox.innerHTML = '<div style="padding:10px;font-size:12px;color:var(--muted);">검색 중…</div>';
     let items = [];
-    let kakaoFailed = false;
+    let kakaoState = 'ok'; // 'ok' | 'empty' | 'unavailable'
     try {
       const kakaoOk = await ensureKakao();
       if (kakaoOk) {
         items = (await kakaoKeywordSearch(q)) || [];
         if (!items.length) items = (await kakaoAddressSearch(q)) || [];
-        if (!items.length) kakaoFailed = true;
+        if (!items.length) kakaoState = 'empty';
       } else {
-        kakaoFailed = true;
+        kakaoState = 'unavailable';
       }
-    } catch (e) { console.warn('[kakao] search failed:', e); kakaoFailed = true; items = []; }
+    } catch (e) { console.warn('[kakao] search failed:', e); kakaoState = 'unavailable'; items = []; }
     // 카카오 실패/0건 → 기존 Photon(해외·폴백) → Nominatim
     if (!items.length) {
       try {
@@ -1288,10 +1288,12 @@ button:active { transform: scale(.98); }
       return;
     }
     resBox.innerHTML = '';
-    if (kakaoFailed && items[0].source !== '카카오') {
+    if (kakaoState !== 'ok' && items[0].source !== '카카오') {
       const note = document.createElement('div');
       note.className = 'search-res-note';
-      note.textContent = '카카오 장소 검색을 쓸 수 없어 대체 검색(해외 지도) 결과를 보여줘요.';
+      note.textContent = kakaoState === 'empty'
+        ? '카카오에서 찾지 못해 해외 지도(대체) 검색 결과를 보여줘요.'
+        : '카카오 장소 검색을 쓸 수 없어 대체 검색(해외 지도) 결과를 보여줘요.';
       resBox.appendChild(note);
     }
     items.forEach(item => {
