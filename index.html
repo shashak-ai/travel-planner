@@ -1003,7 +1003,7 @@ button:active { transform: scale(.98); }
       const n = (used[key] = (used[key] || 0) + 1);
       if (n > 1) {
         const ang = (n - 1) * (Math.PI * 2 / 6);
-        const r = 0.00045;
+        const r = 0.0009;
         lat += Math.sin(ang) * r;
         lng += Math.cos(ang) * r * 1.15;
       }
